@@ -1,0 +1,223 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Smart Payment Ops Agent</title>
+
+  <!-- Tailwind CDN (defaults) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <style>
+    .text-balance { text-wrap: balance; }
+    .text-pretty { text-wrap: pretty; }
+  </style>
+</head>
+
+<body class="min-h-dvh bg-slate-950 text-slate-100">
+  <div class="mx-auto max-w-6xl px-4 py-6">
+    <header class="mb-6">
+      <h1 class="text-balance text-2xl font-semibold tracking-tight">Smart Payment Ops Agent</h1>
+      <p class="text-pretty mt-2 text-sm text-slate-300">
+        Live simulated payments • Agent loop • Guardrails • Rollbacks • Learning
+      </p>
+    </header>
+
+    <!-- Status / error banner (shows JS/API issues near the action) -->
+    <div id="status"
+         class="mb-4 hidden rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-xs text-slate-300">
+      —
+    </div>
+
+    <main class="grid gap-4 lg:grid-cols-3">
+      <!-- Global Metrics -->
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4 shadow">
+        <h2 class="text-balance text-sm font-medium text-slate-200">Global metrics (last 60s)</h2>
+
+        <div class="mt-4 grid grid-cols-2 gap-3 tabular-nums">
+          <div class="rounded-lg bg-slate-950/40 p-3">
+            <div class="text-xs text-slate-400">Fail rate</div>
+            <div id="failRate" class="mt-1 text-lg font-semibold">—</div>
+          </div>
+
+          <div class="rounded-lg bg-slate-950/40 p-3">
+            <div class="text-xs text-slate-400">Avg latency</div>
+            <div id="latency" class="mt-1 text-lg font-semibold">—</div>
+          </div>
+
+          <div class="rounded-lg bg-slate-950/40 p-3">
+            <div class="text-xs text-slate-400">Retry rate</div>
+            <div id="retryRate" class="mt-1 text-lg font-semibold">—</div>
+          </div>
+
+          <div class="rounded-lg bg-slate-950/40 p-3">
+            <div class="text-xs text-slate-400">Suppressed share</div>
+            <div id="suppressed" class="mt-1 text-lg font-semibold">—</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Current Config -->
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4 shadow lg:col-span-2">
+        <h2 class="text-balance text-sm font-medium text-slate-200">Current config</h2>
+
+        <div class="mt-4 grid gap-4 md:grid-cols-2">
+          <div class="rounded-lg bg-slate-950/40 p-3">
+            <div class="text-xs text-slate-400">Routing (issuer → route)</div>
+            <pre id="routing" class="mt-2 overflow-auto text-xs text-slate-200"></pre>
+          </div>
+
+          <div class="rounded-lg bg-slate-950/40 p-3">
+            <div class="text-xs text-slate-400">Retry policy</div>
+            <pre id="retry" class="mt-2 overflow-auto text-xs text-slate-200"></pre>
+          </div>
+        </div>
+
+        <div class="mt-4 grid gap-3 md:grid-cols-2">
+          <div class="rounded-lg border border-slate-800 bg-slate-950/30 p-3">
+            <div class="text-xs text-slate-400">Last hypothesis</div>
+            <div id="hyp" class="mt-1 text-sm text-slate-100">—</div>
+            <div id="evidence" class="mt-2 text-xs text-slate-300"></div>
+          </div>
+
+          <div class="rounded-lg border border-slate-800 bg-slate-950/30 p-3">
+            <div class="text-xs text-slate-400">Last action</div>
+            <div id="action" class="mt-1 text-sm text-slate-100">—</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Audit -->
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4 shadow lg:col-span-3">
+        <h2 class="text-balance text-sm font-medium text-slate-200">Recent decisions</h2>
+
+        <div class="mt-3 overflow-auto rounded-lg border border-slate-800">
+          <table class="w-full text-left text-xs tabular-nums">
+            <thead class="bg-slate-950/50 text-slate-300">
+              <tr>
+                <th class="px-3 py-2">Time</th>
+                <th class="px-3 py-2">Hypothesis</th>
+                <th class="px-3 py-2">Conf</th>
+                <th class="px-3 py-2">Action</th>
+                <th class="px-3 py-2">Outcome</th>
+              </tr>
+            </thead>
+            <tbody id="auditRows" class="divide-y divide-slate-800 text-slate-100"></tbody>
+          </table>
+        </div>
+
+        <p class="text-pretty mt-3 text-xs text-slate-400">
+          Suppression is tracked via <span class="font-mono">suppressed_share</span>. Fail rate is computed only on attempted transactions.
+        </p>
+      </section>
+    </main>
+  </div>
+
+<script>
+  // Formatting helpers
+  function fmtPct(x) {
+    if (x === undefined || x === null) return "—";
+    return (x * 100).toFixed(2) + "%";
+  }
+  function fmtMs(x) {
+    if (x === undefined || x === null) return "—";
+    return Math.round(x) + "ms";
+  }
+
+  function setStatus(msg) {
+    const el = document.getElementById("status");
+    if (!msg) {
+      el.classList.add("hidden");
+      el.textContent = "—";
+      return;
+    }
+    el.classList.remove("hidden");
+    el.textContent = msg;
+  }
+
+  function safeText(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  }
+
+  function safePre(id, obj) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = JSON.stringify(obj || {}, null, 2);
+  }
+
+  function renderAuditRows(rows) {
+    const tbody = document.getElementById("auditRows");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    for (const x of rows) {
+      const tr = document.createElement("tr");
+
+      const t = new Date(x.ts * 1000).toLocaleTimeString();
+      const conf = (x.confidence === null || x.confidence === undefined) ? "—" : (x.confidence * 100).toFixed(0) + "%";
+      const outcome = (x.rollback === 1) ? "ROLLBACK" : ((x.reward === null || x.reward === undefined) ? "—" : Number(x.reward).toFixed(4));
+
+      const tdTime = document.createElement("td");
+      tdTime.className = "px-3 py-2 text-slate-300";
+      tdTime.textContent = t;
+
+      const tdHyp = document.createElement("td");
+      tdHyp.className = "px-3 py-2";
+      tdHyp.textContent = x.hypothesis || "—";
+
+      const tdConf = document.createElement("td");
+      tdConf.className = "px-3 py-2";
+      tdConf.textContent = conf;
+
+      const tdAct = document.createElement("td");
+      tdAct.className = "px-3 py-2";
+      tdAct.textContent = x.action_kind || "—";
+
+      const tdOut = document.createElement("td");
+      tdOut.className = "px-3 py-2 text-slate-300";
+      tdOut.textContent = outcome;
+
+      tr.appendChild(tdTime);
+      tr.appendChild(tdHyp);
+      tr.appendChild(tdConf);
+      tr.appendChild(tdAct);
+      tr.appendChild(tdOut);
+
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function pollOnce() {
+    try {
+      const m = await fetch("/api/metrics", { cache: "no-store" }).then(r => r.json());
+      const g = m.global || {};
+
+      safeText("failRate", fmtPct(g.fail_rate));
+      safeText("latency", fmtMs(g.avg_latency));
+      safeText("retryRate", fmtPct(g.retry_rate));
+      safeText("suppressed", fmtPct(g.suppressed_share));
+
+      safePre("routing", m.routing);
+      safePre("retry", m.retry_policy);
+
+      const hyp = m.last_hypothesis;
+      safeText("hyp", hyp ? (hyp.name + " (conf " + (hyp.confidence*100).toFixed(0) + "%, sev " + (hyp.severity*100).toFixed(0) + "%)") : "—");
+      safeText("evidence", hyp && hyp.evidence ? hyp.evidence.slice(0,2).join(" • ") : "");
+
+      const act = m.last_action;
+      safeText("action", act ? (act.blocked ? ("BLOCKED: " + act.kind + " — " + act.reason) : (act.applied || act.kind)) : "—");
+
+      const audit = await fetch("/api/audit/latest?limit=10", { cache: "no-store" }).then(r => r.json());
+      renderAuditRows(audit);
+
+      setStatus(""); // clear errors if successful
+    } catch (e) {
+      setStatus("Dashboard polling error: " + (e && e.message ? e.message : String(e)));
+    }
+  }
+
+  pollOnce();
+  setInterval(pollOnce, 1000);
+</script>
+</body>
+</html>
